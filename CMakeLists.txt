@@ -23,7 +23,7 @@
 
 cmake_minimum_required(VERSION 3.23)
 set(NAME "OpenPapyrusF4")
-set(VERSION 1.0.0)
+set(VERSION 1.0.1)
 
 project(
     ${NAME}

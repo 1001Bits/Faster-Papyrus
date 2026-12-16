@@ -9,8 +9,8 @@ namespace Engine
 {
 	namespace
 	{
-		constexpr std::uint32_t kMaxWakeDepth = 50;
-		constexpr std::uint32_t kMaxMiscStacksPerUpdate = 25;
+		constexpr std::uint32_t kMaxWakeDepth = 47;
+		constexpr std::uint32_t kMaxMiscStacksPerUpdate = 27;
 
 		thread_local std::uint32_t g_wakeDepth = 0;
 
@@ -46,6 +46,9 @@ namespace Engine
 			} else {
 				miscellaneousStacks_.push(a_stack);
 			}
+			break;
+		case SuspendReason::kNextUpdate:
+			nextUpdateStacks_.push_back(a_stack);
 			break;
 		case SuspendReason::kOther:
 		default:
@@ -188,8 +191,45 @@ namespace Engine
 				miscellaneousStacks_.pop();
 				totalSuspendedStacks_.fetch_sub(1, std::memory_order_relaxed);
 			}
+
+			for (auto& entry : nextUpdateStacks_) {
+				result.push_back(std::move(entry));
+				totalSuspendedStacks_.fetch_sub(1, std::memory_order_relaxed);
+			}
+			nextUpdateStacks_.clear();
 		}
 		return result;
+	}
+
+	std::vector<RE::BSScript::Internal::SuspendedStack> SuspendedStackManager::TakeNextUpdateStacks()
+	{
+		std::vector<RE::BSScript::Internal::SuspendedStack> result;
+		{
+			std::lock_guard lk(lock_);
+			if (nextUpdateStacks_.empty()) {
+				return result;
+			}
+			result.swap(nextUpdateStacks_);
+			totalSuspendedStacks_.fetch_sub(static_cast<std::uint32_t>(result.size()), std::memory_order_relaxed);
+		}
+		return result;
+	}
+
+	void SuspendedStackManager::ReturnNextUpdateStacks(
+		std::vector<RE::BSScript::Internal::SuspendedStack>& a_stacks,
+		std::size_t                                          a_first)
+	{
+		if (a_first >= a_stacks.size()) {
+			return;
+		}
+		const auto count = a_stacks.size() - a_first;
+
+		std::lock_guard lk(lock_);
+		nextUpdateStacks_.insert(
+			nextUpdateStacks_.begin(),
+			std::make_move_iterator(a_stacks.begin() + static_cast<std::ptrdiff_t>(a_first)),
+			std::make_move_iterator(a_stacks.end()));
+		totalSuspendedStacks_.fetch_add(static_cast<std::uint32_t>(count), std::memory_order_relaxed);
 	}
 
 	std::uint32_t SuspendedStackManager::GetCurrentSuspendedStackCount() const noexcept

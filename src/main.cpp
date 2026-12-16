@@ -86,7 +86,7 @@ namespace
 
 extern "C" DLLEXPORT const char* APIENTRY GetPluginVersion()
 {
-	return "1.0.0";
+	return "1.0.1";
 }
 
 extern "C" DLLEXPORT bool F4SEAPI F4SEPlugin_Query(const F4SE::QueryInterface* a_f4se, F4SE::PluginInfo* a_info)

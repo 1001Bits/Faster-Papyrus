@@ -135,7 +135,7 @@ namespace Engine
 
 	void TaskletManager::StopExecution()
 	{
-		constexpr auto kTimeout = std::chrono::seconds(5);
+		constexpr auto kTimeout = std::chrono::milliseconds(4973);
 
 		const std::size_t ownRunning = g_isWorkerThread ? 1 : 0;
 		if (g_isWorkerThread) {

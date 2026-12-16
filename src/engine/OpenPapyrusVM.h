@@ -66,11 +66,32 @@ namespace Engine
 		bool          RunNativeOnUpdateThread(
 			const RE::BSTSmartPointer<RE::BSScript::Stack>&     a_stack,
 			const RE::BSTSmartPointer<RE::BSScript::IFunction>& a_function,
-			RE::BSScript::IFunction::CallResult&                a_resultOut);
+			std::uint64_t                                       a_objectKey,
+			RE::BSScript::IFunction::CallResult&                a_resultOut,
+			bool&                                               a_notRunOut);
 		void          ProcessUpdateWindow(float a_updateBudgetMS, std::chrono::steady_clock::time_point a_updateStart);
 		std::uint32_t ServeUpdateRequests(UpdateWindow::Request* a_list);
 
 	private:
+		// Frame pacing: Fallout 4 runs natives that are not callable from tasklets one per frame, and an object's lock
+		// is held while such a call waits, so two of them never touch one object in the same Update. Scripts depend on
+		// that spacing (elevators chain door and animation calls on one reference). One such call per object per Update
+		// runs; any other is parked with kNextUpdate and runs first in the next Update.
+		[[nodiscard]] std::uint64_t GetPacingKey(const RE::BSScript::IFunction* a_function, const RE::BSScript::Object* a_self) const;
+		bool                        TryClaimObjectForUpdate(std::uint64_t a_key);
+		void                        BeginPacingUpdate();
+		void                        ProcessNextUpdateStacks(float a_budgetMS);
+
+		// Handles of one object type share their high bits; mix the whole key before bucketing.
+		struct PacingKeyHash
+		{
+			std::size_t operator()(std::uint64_t a_key) const noexcept
+			{
+				const std::uint64_t x = (a_key ^ 0xE3839EA9ull) * 0x9E3779B97F4A7C15ull;
+				return static_cast<std::size_t>(x ^ (x >> 31));
+			}
+		};
+
 		void ProcessResumeQueue(float a_budgetMS, std::uint32_t& a_outSuspendedStacksCount);
 		void ProcessMessageQueue(
 			float                                 a_budgetMS,
@@ -83,5 +104,7 @@ namespace Engine
 		TaskletManager                          taskletManager_;
 		SuspendedStackManager                   suspendedStackManager_;
 		std::atomic<UpdateWindow::Request*>     updateRequests_{ UpdateWindow::Closed() };
+		std::mutex                              pacingLock_;
+		std::unordered_set<std::uint64_t, PacingKeyHash> objectsUsedThisUpdate_;
 	};
 }

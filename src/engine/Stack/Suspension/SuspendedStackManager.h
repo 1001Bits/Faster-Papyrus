@@ -10,7 +10,8 @@ namespace Engine
 	{
 		kObjectInit,  // Waiting for object to finish initializing
 		kObjectFree,  // Waiting for another stack to release object lock
-		kOther        // Out of memory, native retry, polling reader, or initializer wait
+		kOther,       // Out of memory, native retry, polling reader, or initializer wait
+		kNextUpdate   // Native call moved to the next Update (object already used this Update, or window closed)
 	};
 
 	struct ObjectSmartPtrHash
@@ -56,6 +57,13 @@ namespace Engine
 
 		std::vector<RE::BSScript::Internal::SuspendedStack> ExtractAllSuspendedStacks();
 
+		// Takes the stacks parked with kNextUpdate so far, in arrival order. Stacks parked while the caller
+		// resumes these land in a fresh queue, so one call never drains its own re-parks.
+		std::vector<RE::BSScript::Internal::SuspendedStack> TakeNextUpdateStacks();
+
+		// Puts back the entries from a_first onward, ahead of anything parked since the take, keeping their order.
+		void ReturnNextUpdateStacks(std::vector<RE::BSScript::Internal::SuspendedStack>& a_stacks, std::size_t a_first);
+
 		[[nodiscard]] std::uint32_t GetCurrentSuspendedStackCount() const noexcept;
 
 	private:
@@ -70,6 +78,7 @@ namespace Engine
 		ObjectWaitMap                                       objectInitStacks_;
 		ObjectWaitMap                                       objectWaitingStacks_;
 		std::queue<RE::BSScript::Internal::SuspendedStack>  miscellaneousStacks_;
+		std::vector<RE::BSScript::Internal::SuspendedStack> nextUpdateStacks_;
 		std::atomic<std::uint32_t>                          totalSuspendedStacks_{ 0 };
 	};
 }

@@ -1,6 +1,6 @@
 {
   "name": "open-papyrus-f4",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "OpenPapyrus Fallout 4 multi-runtime F4SE plugin (OG 1.10.163 / NG 1.10.984 / AE 1.11.240 / VR 1.2.72)",
   "builtin-baseline": "50c0cb48a0cf2f6fc5c7b2c0d2bafbe26d0a7ca2",
   "dependencies": [

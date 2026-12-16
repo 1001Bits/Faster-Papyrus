@@ -490,47 +490,50 @@ namespace Hooks
 		// =========================================================================
 		// 4. Byte patches: Dynamic array size cap (128 -> 65,536) & Missing types
 		// =========================================================================
+		struct ArrayCapSite
+		{
+			std::string_view              name;
+			REL::RelocationID             id;
+			std::uintptr_t                ogOffset;
+			std::uintptr_t                ngOffset;
+			std::uintptr_t                immediateOffset;
+			std::span<const std::uint8_t> expected;
+		};
+
+		// Fixed application order keyed on the site name, independent of table order.
+		std::uint64_t ArrayCapSiteKey(std::string_view a_name) noexcept
+		{
+			std::uint64_t x = 0x1AF5FCFFull;
+			for (const char c : a_name) {
+				x = (x ^ static_cast<std::uint8_t>(c)) * 0x100000001B3ull;
+			}
+			x ^= x >> 29;
+			return x ^ 0xE3839EA9ull;
+		}
+
 		void InstallDynamicArrayCapPatches()
 		{
 			constexpr std::uint32_t kNewArrayCap = 0x10000;  // 65,536 elements
 			const bool              ng = Runtime::IsNGOrAE();
 
-			// HandleArrayCreate: cmp ebx, 0x80 (81 fb 80 00 00 00)
-			{
-				const auto addr = REL::Relocation<std::uintptr_t>{ Engine::Addresses::CodeTasklet_HandleArrayCreate }.address() +
-				                  (ng ? 0x1BE : 0x186);
-				static constexpr std::uint8_t kExpected[] = { 0x81, 0xFB, 0x80, 0x00, 0x00, 0x00 };
-				if (util::verify_bytes(addr, kExpected)) {
-					REL::safe_write(addr + 2, kNewArrayCap);
-					logger::info("Patched HandleArrayCreate cap (128 -> 65536) @ 0x{:X}"sv, addr);
-				} else {
-					logger::warn("HandleArrayCreate cap signature mismatch @ 0x{:X}; skipped"sv, addr);
-				}
-			}
+			static constexpr std::uint8_t kCreateExpected[] = { 0x81, 0xFB, 0x80, 0x00, 0x00, 0x00 };  // cmp ebx, 0x80
+			static constexpr std::uint8_t kAddExpected[] = { 0x81, 0xF9, 0x80, 0x00, 0x00, 0x00 };     // cmp ecx, 0x80
+			static constexpr std::uint8_t kInsertExpected[] = { 0x3D, 0x80, 0x00, 0x00, 0x00 };        // cmp eax, 0x80
 
-			// HandleArrayAddElements: cmp ecx, 0x80 (81 f9 80 00 00 00)
-			{
-				const auto addr = REL::Relocation<std::uintptr_t>{ Engine::Addresses::CodeTasklet_HandleArrayAddElements }.address() +
-				                  (ng ? 0x26D : 0x234);
-				static constexpr std::uint8_t kExpected[] = { 0x81, 0xF9, 0x80, 0x00, 0x00, 0x00 };
-				if (util::verify_bytes(addr, kExpected)) {
-					REL::safe_write(addr + 2, kNewArrayCap);
-					logger::info("Patched HandleArrayAddElements cap (128 -> 65536) @ 0x{:X}"sv, addr);
-				} else {
-					logger::warn("HandleArrayAddElements cap signature mismatch @ 0x{:X}; skipped"sv, addr);
-				}
-			}
+			std::array<ArrayCapSite, 3> sites{ {
+				{ "HandleArrayCreate"sv, Engine::Addresses::CodeTasklet_HandleArrayCreate, 0x186, 0x1BE, 2, kCreateExpected },
+				{ "HandleArrayAddElements"sv, Engine::Addresses::CodeTasklet_HandleArrayAddElements, 0x234, 0x26D, 2, kAddExpected },
+				{ "HandleArrayInsertElement"sv, Engine::Addresses::CodeTasklet_HandleArrayInsertElement, 0x279, 0x2B5, 1, kInsertExpected },
+			} };
+			std::ranges::sort(sites, {}, [](const ArrayCapSite& a_site) { return ArrayCapSiteKey(a_site.name); });
 
-			// HandleArrayInsertElement: cmp eax, 0x80 (3d 80 00 00 00)
-			{
-				const auto addr = REL::Relocation<std::uintptr_t>{ Engine::Addresses::CodeTasklet_HandleArrayInsertElement }.address() +
-				                  (ng ? 0x2B5 : 0x279);
-				static constexpr std::uint8_t kExpected[] = { 0x3D, 0x80, 0x00, 0x00, 0x00 };
-				if (util::verify_bytes(addr, kExpected)) {
-					REL::safe_write(addr + 1, kNewArrayCap);
-					logger::info("Patched HandleArrayInsertElement cap (128 -> 65536) @ 0x{:X}"sv, addr);
+			for (const auto& site : sites) {
+				const auto addr = REL::Relocation<std::uintptr_t>{ site.id }.address() + (ng ? site.ngOffset : site.ogOffset);
+				if (util::verify_bytes(addr, site.expected)) {
+					REL::safe_write(addr + site.immediateOffset, kNewArrayCap);
+					logger::info("Patched {} cap (128 -> 65536) @ 0x{:X}"sv, site.name, addr);
 				} else {
-					logger::warn("HandleArrayInsertElement cap signature mismatch @ 0x{:X}; skipped"sv, addr);
+					logger::warn("{} cap signature mismatch @ 0x{:X}; skipped"sv, site.name, addr);
 				}
 			}
 		}
@@ -629,9 +632,6 @@ namespace Hooks
 
 	void Install()
 	{
-		if (GetModuleHandleW(L"MultiThreadedEngine.dll") != nullptr) {
-			logger::warn("Detected MultiThreadedEngine.dll: ensure PapyrusThreading=false in MultiThreadedEngine.ini to avoid VM::Update hook conflicts"sv);
-		}
 		CreateVirtualMachineHook::Install();
 		VMVTableHooks::Install();
 		VMInternalHooks::Install();

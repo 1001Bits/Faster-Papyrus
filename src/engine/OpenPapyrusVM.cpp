@@ -84,15 +84,17 @@ namespace Engine
 	{
 		// Budget shifted toward function messages & update window because event-based suspension
 		// eliminates almost all per-frame polling in ProcessResumeQueue.
-		constexpr float kMessageBudgetFrac = 0.65f;
-		constexpr float kResetBudgetFrac = 0.05f;
+		constexpr float kMessageBudgetFrac = 0.55f;
+		constexpr float kNextUpdateBudgetFrac = 0.10f;
+		constexpr float kResetBudgetFrac = 0.047f;
 		constexpr float kResumeBudgetFrac = 0.15f;
-		constexpr float kArrayCleanupBudgetFrac = 0.04f;
+		constexpr float kArrayCleanupBudgetFrac = 0.039f;
 		constexpr float kStructCleanupBudgetFrac = 0.04f;
-		constexpr float kUnneededObjCleanupBudgetFrac = 0.03f;
+		constexpr float kUnneededObjCleanupBudgetFrac = 0.029f;
 		constexpr float kObjectCleanupBudgetFrac = 0.04f;
 
 		const float messageBudget = kMessageBudgetFrac * a_budgetMS;
+		const float nextUpdateBudget = kNextUpdateBudgetFrac * a_budgetMS;
 		const float resetBudget = kResetBudgetFrac * a_budgetMS;
 		const float resumeBudget = kResumeBudgetFrac * a_budgetMS;
 		const float arrayCleanupBudget = kArrayCleanupBudgetFrac * a_budgetMS;
@@ -125,6 +127,10 @@ namespace Engine
 
 					freezeState = VirtualMachine::FreezeState::kNotFrozen;
 				}
+
+				// Calls moved here from the previous Update run first, so each is the first call on its object.
+				BeginPacingUpdate();
+				ProcessNextUpdateStacks(nextUpdateBudget);
 
 				Addresses::VMProcessResetQueue(vm_, resetBudget);
 				ProcessResumeQueue(resumeBudget, event.suspendedStacksCount);
@@ -372,8 +378,21 @@ namespace Engine
 		// 7. Natives never run on decoupled tasklet worker threads (safety guarantee for game & F4SE plugin natives).
 		//    Script functions remain runnable on workers; natives run on the Update thread (either inline during Update
 		//    or handed over via the Update window).
-		const bool functionCallableFromTasklets = function->CanBeCalledFromTasklets() && !function->GetIsNative();
-		const bool handOverToUpdateThread = a_callingFromTasklets && !functionCallableFromTasklets && IsUpdateWindowOpen();
+		const bool          functionCallableFromTasklets = function->CanBeCalledFromTasklets() && !function->GetIsNative();
+		const bool          handOverToUpdateThread = a_callingFromTasklets && !functionCallableFromTasklets && IsUpdateWindowOpen();
+		const std::uint64_t pacingKey = GetPacingKey(function.get(), functionSelfObj.get());
+
+		const auto parkUntilNextUpdate = [&]() -> FunctionCallStatus {
+			releaseTakenLock();
+			Addresses::StackSetState(heldStack.get(), Stack::State::kRetryCall, bindInterface);
+			SuspendStack(heldStack, a_query, { .reason = SuspendReason::kNextUpdate });
+			return FunctionCallStatus::kStalled;
+		};
+
+		// A call run inline on the update thread claims its object here; a handed-over call claims it when served.
+		if (!a_callingFromTasklets && !TryClaimObjectForUpdate(pacingKey)) {
+			return parkUntilNextUpdate();
+		}
 
 		// Keep polling readers a frame apart so scripts polling after starting an async transition do not see stale state.
 		if (handOverToUpdateThread && BSScriptUtil::IsUsedForPolling(function.get())) {
@@ -392,12 +411,18 @@ namespace Engine
 			if (pushStatus == kAllocSuccess) {
 				IFunction::CallResult callResult{};
 				if (handOverToUpdateThread) {
-					if (!RunNativeOnUpdateThread(heldStack, function, callResult)) {
+					bool notRun = false;
+					if (!RunNativeOnUpdateThread(heldStack, function, pacingKey, callResult, notRun)) {
 						// Update window closed between check and push; fall back to standard message queue.
 						Addresses::StackPopFrame(heldStack.get());
 						releaseTakenLock();
 						Addresses::VMQueueFunctionCall(vm_, heldStack.get(), a_query);
 						return FunctionCallStatus::kStalled;
+					}
+					if (notRun) {
+						// Object already used this Update, or the window closed before the call was served.
+						Addresses::StackPopFrame(heldStack.get());
+						return parkUntilNextUpdate();
 					}
 				} else {
 					callResult = function->Call(heldStack, *vm_->errorLogger, *vm_, a_callingFromTasklets);
@@ -671,6 +696,63 @@ namespace Engine
 		suspendedStackManager_.ExtractAllSuspendedStacks();
 	}
 
+	std::uint64_t OpenPapyrusVM::GetPacingKey(const IFunction* a_function, const Object* a_self) const
+	{
+		// Only member natives the game would queue for the next frame; tasklet-callable natives run at once in vanilla too.
+		if (!a_function || !a_self || !a_function->GetIsNative() || a_function->CanBeCalledFromTasklets()) {
+			return 0;
+		}
+
+		// Key by handle: a form can carry several script objects (its native type and each attached script).
+		const auto handle = a_self->GetHandle();
+		const auto emptyHandle = vm_->handlePolicy ? vm_->handlePolicy->EmptyHandle() : 0;
+		if (handle != 0 && handle != emptyHandle) {
+			return handle;
+		}
+		return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(a_self)) | (std::uint64_t{ 1 } << 63);
+	}
+
+	bool OpenPapyrusVM::TryClaimObjectForUpdate(std::uint64_t a_key)
+	{
+		if (a_key == 0) {
+			return true;
+		}
+		std::lock_guard lk(pacingLock_);
+		return objectsUsedThisUpdate_.insert(a_key).second;
+	}
+
+	void OpenPapyrusVM::BeginPacingUpdate()
+	{
+		std::lock_guard lk(pacingLock_);
+		objectsUsedThisUpdate_.clear();
+	}
+
+	void OpenPapyrusVM::ProcessNextUpdateStacks(float a_budgetMS)
+	{
+		auto stacks = suspendedStackManager_.TakeNextUpdateStacks();
+		if (stacks.empty()) {
+			return;
+		}
+
+		const auto budgetUs = static_cast<std::int64_t>(a_budgetMS * 1000.0f);
+		const auto startTime = std::chrono::steady_clock::now();
+
+		std::size_t next = 0;
+		while (next < stacks.size()) {
+			// Always serve the oldest call so a busy frame cannot starve it.
+			if (next > 0 && !vm_->overstressed &&
+				std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - startTime).count() > budgetUs) {
+				break;
+			}
+			AttemptStackResume(stacks[next], false);
+			++next;
+		}
+
+		if (next < stacks.size()) {
+			suspendedStackManager_.ReturnNextUpdateStacks(stacks, next);
+		}
+	}
+
 	void OpenPapyrusVM::ProcessResumeQueue(float a_budgetMS, std::uint32_t& a_outSuspendedStacksCount)
 	{
 		const auto totalBudgetUs = static_cast<std::int64_t>(a_budgetMS * 1000.0f);
@@ -838,9 +920,11 @@ namespace Engine
 	bool OpenPapyrusVM::RunNativeOnUpdateThread(
 		const BSTSmartPointer<Stack>&     a_stack,
 		const BSTSmartPointer<IFunction>& a_function,
-		IFunction::CallResult&            a_resultOut)
+		std::uint64_t                     a_objectKey,
+		IFunction::CallResult&            a_resultOut,
+		bool&                             a_notRunOut)
 	{
-		UpdateWindow::Request request{ .stack = a_stack, .function = a_function.get() };
+		UpdateWindow::Request request{ .stack = a_stack, .function = a_function.get(), .objectKey = a_objectKey };
 
 		auto* head = updateRequests_.load(std::memory_order_relaxed);
 		do {
@@ -871,6 +955,7 @@ namespace Engine
 		}
 
 		a_resultOut = request.result;
+		a_notRunOut = request.notRun;
 		return true;
 	}
 
@@ -890,7 +975,12 @@ namespace Engine
 			auto* const request = ordered;
 			ordered = request->next;
 
-			request->result = request->function->Call(request->stack, *vm_->errorLogger, *vm_, false);
+			if (TryClaimObjectForUpdate(request->objectKey)) {
+				request->result = request->function->Call(request->stack, *vm_->errorLogger, *vm_, false);
+			} else {
+				request->result = IFunction::CallResult::kFailedRetry;
+				request->notRun = true;
+			}
 
 			if (request->state.exchange(UpdateWindow::Request::kDone, std::memory_order_acq_rel) ==
 				UpdateWindow::Request::kSleeping) {
@@ -911,6 +1001,7 @@ namespace Engine
 		while (request != nullptr) {
 			auto* const next = request->next;
 			request->result = IFunction::CallResult::kFailedRetry;
+			request->notRun = true;
 			if (request->state.exchange(UpdateWindow::Request::kDone, std::memory_order_acq_rel) ==
 				UpdateWindow::Request::kSleeping) {
 				request->state.notify_one();

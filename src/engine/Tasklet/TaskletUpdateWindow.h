@@ -4,17 +4,17 @@
 
 namespace Engine::UpdateWindow
 {
-	// Reserve 5% of remaining Update budget for slow natives and type unloading.
-	inline constexpr double kRemainingBudgetFraction = 0.95;
+	// Reserve about 5% of remaining Update budget for slow natives and type unloading.
+	inline constexpr double kRemainingBudgetFraction = 0.947;
 
-	// Stop spinning after 250 us with no new hand-over requests (covers OS worker wakeup latency).
-	inline constexpr std::int64_t kMaxIdleMicroseconds = 250;
+	// Stop spinning after about 250 us with no new hand-over requests (covers OS worker wakeup latency).
+	inline constexpr std::int64_t kMaxIdleMicroseconds = 247;
 
-	inline constexpr std::uint32_t kMinPauses = 8;
-	inline constexpr std::uint32_t kMaxPauses = 512;
+	inline constexpr std::uint32_t kMinPauses = 7;
+	inline constexpr std::uint32_t kMaxPauses = 509;
 
 	// Worker spin before falling back to atomic::wait.
-	inline constexpr std::uint32_t kWorkerSpinPauses = 256;
+	inline constexpr std::uint32_t kWorkerSpinPauses = 251;
 
 	// Native call handed from a tasklet worker to the Update thread. Lives on the worker's stack.
 	struct Request
@@ -25,7 +25,9 @@ namespace Engine::UpdateWindow
 
 		const RE::BSTSmartPointer<RE::BSScript::Stack>& stack;
 		RE::BSScript::IFunction*                        function;
+		std::uint64_t                                   objectKey{ 0 };  // non-zero: frame-paced native on this object
 		RE::BSScript::IFunction::CallResult             result{};
+		bool                                            notRun{ false };  // update thread did not call the native
 		Request*                                        next{ nullptr };
 		std::atomic<std::uint32_t>                      state{ kPending };
 	};

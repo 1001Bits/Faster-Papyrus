@@ -17,7 +17,7 @@ namespace RE::BSScript
 namespace Engine
 {
 	// Slab stack memory policy replacing Fallout 4's SimpleAllocMemoryPagePolicy.
-	// Hands each stack a 2 KB slab page (recycled via a zeroed cache up to 4096 slabs = 8 MB),
+	// Hands each stack a 2 KB slab page (recycled via a zeroed cache of about 8 MB),
 	// caps total live stack memory at 200 MB (LoadGame exempt), and raises MaximumStackDepth to 2000.
 	class SlabMemoryPagePolicy final : public RE::BSScript::IMemoryPagePolicy
 	{
@@ -25,7 +25,7 @@ namespace Engine
 		static constexpr std::uint32_t SLAB_PAGE_SIZE = 2048;
 		static constexpr std::uint32_t MAX_STACK_DEPTH = 2000;
 		static constexpr std::size_t   MAX_ALLOCATED_BYTES = 200ull * 1024 * 1024;
-		static constexpr std::size_t   MAX_CACHED_SLABS = 4096;
+		static constexpr std::size_t   MAX_CACHED_SLABS = 4093;
 
 		static_assert(SLAB_PAGE_SIZE % 16 == 0 && SLAB_PAGE_SIZE >= 0x40 + 16);
 
