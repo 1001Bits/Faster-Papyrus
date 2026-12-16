@@ -2,6 +2,10 @@
 
 #pragma once
 
+#include "OpenPapyrusF4/SchedulerAPI.h"
+
+#include <array>
+
 namespace Engine
 {
 	// Decoupled worker thread pool executing Papyrus CodeTasklets independently of frame rate.
@@ -24,17 +28,34 @@ namespace Engine
 		[[nodiscard]] static bool IsWorkerThread() noexcept;
 
 	private:
-		void WorkerLoop();
+		static constexpr std::uint32_t kMaxWorkers = 6;
 
-		std::mutex                                              lock_;
-		std::condition_variable                                 workAvailable_;
-		std::condition_variable                                 workersIdle_;
-		std::deque<RE::BSTSmartPointer<RE::BSScript::Internal::CodeTasklet>> taskQueue_;
-		std::size_t                                             running_{ 0 };
-		std::size_t                                             stopWaiters_{ 0 };
-		std::uint32_t                                           stopDepth_{ 0 };
-		bool                                                    quit_{ false };
-		std::vector<std::thread>                                workers_;
+		struct QueuedTask
+		{
+			RE::BSTSmartPointer<RE::BSScript::Internal::CodeTasklet> tasklet;
+			std::uint64_t taskId{ 0 };
+			std::uint32_t stackId{ 0 };
+			std::chrono::steady_clock::time_point queuedAt{};
+			RE::BSFixedString scriptName;
+			bool reorderable{ false };
+
+			[[nodiscard]] OpenPapyrusF4::Scheduler::Candidate Describe(std::chrono::steady_clock::time_point a_now) const noexcept;
+		};
+
+		void WorkerLoop(std::uint32_t a_workerIndex);
+		[[nodiscard]] bool CanDispatch() const;
+		[[nodiscard]] std::size_t SelectTask(const OpenPapyrusF4::Scheduler::CallbacksV1& a_callbacks) const;
+
+		std::mutex lock_;
+		std::condition_variable workAvailable_;
+		std::condition_variable workersIdle_;
+		std::deque<QueuedTask> taskQueue_;
+		std::array<std::uint32_t, kMaxWorkers> runningStacks_{};
+		std::size_t running_{ 0 };
+		std::size_t stopWaiters_{ 0 };
+		std::uint32_t stopDepth_{ 0 };
+		bool quit_{ false };
+		std::vector<std::thread> workers_;
 	};
 
 	class TaskletExecutionGuard final

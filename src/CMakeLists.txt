@@ -26,6 +26,9 @@ set(SOURCE_FILES
     "${SOURCE_DIR}/Config.h"
     "${SOURCE_DIR}/Runtime.h"
     "${SOURCE_DIR}/main.cpp"
+    "${ROOT_DIR}/include/OpenPapyrusF4/SchedulerAPI.h"
+    "${SOURCE_DIR}/api/SchedulerRegistry.cpp"
+    "${SOURCE_DIR}/api/SchedulerRegistry.h"
     "${SOURCE_DIR}/engine/Addresses.h"
     "${SOURCE_DIR}/engine/BSScriptUtil.cpp"
     "${SOURCE_DIR}/engine/BSScriptUtil.h"
@@ -78,6 +81,7 @@ if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "MSVC")
 endif()
 
 target_include_directories("${PROJECT_NAME}" PRIVATE
+    "${ROOT_DIR}/include"
     "${CMAKE_CURRENT_BINARY_DIR}/src"
     "${SOURCE_DIR}"
 )
